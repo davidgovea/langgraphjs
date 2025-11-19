@@ -71,6 +71,106 @@ function isRemoteGraph(agent: unknown): agent is RemoteGraph {
   return agent.lc_id.join(".") === "langgraph.pregel.RemoteGraph";
 }
 
+/**
+ * Represents an agent that can be used in a supervisor.
+ * Can be one of:
+ * - A CompiledStateGraph (legacy)
+ * - A RemoteGraph
+ * - A ReactAgent wrapper (new v1.0 style with { graph, invoke, options })
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AgentLike<AnnotationRootT extends AnnotationRoot<any> = any> =
+  | CompiledStateGraph<
+      AnnotationRootT["State"],
+      AnnotationRootT["Update"],
+      string,
+      AnnotationRootT["spec"],
+      AnnotationRootT["spec"]
+    >
+  | RemoteGraph
+  | {
+      graph: CompiledStateGraph<
+        AnnotationRootT["State"],
+        AnnotationRootT["Update"],
+        string,
+        AnnotationRootT["spec"],
+        AnnotationRootT["spec"]
+      >;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      invoke: (...args: any[]) => any;
+      options?: { name?: string; description?: string };
+      name?: string;
+      description?: string;
+    };
+
+/**
+ * Normalized representation of an agent for internal use.
+ */
+interface NormalizedAgent {
+  name: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  graph: CompiledStateGraph<any, any, any, any, any, any> | RemoteGraph;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  runner: any; // The object to invoke (either the graph itself or a wrapper)
+  description?: string;
+}
+
+/**
+ * Normalizes an agent input into a consistent structure.
+ * Handles both legacy CompiledStateGraph/RemoteGraph and new ReactAgent wrapper formats.
+ *
+ * @param agent - The agent input to normalize
+ * @returns Normalized agent with name, graph, runner, and optional description
+ * @throws Error if the agent lacks a valid name
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function normalizeAgent(agent: AgentLike<any>): NormalizedAgent {
+  // Check if this is a ReactAgent wrapper (has a 'graph' property)
+  if ("graph" in agent && agent.graph != null) {
+    // ReactAgent structure: { graph, invoke, options?, name?, description? }
+    const name =
+      agent.name ??
+      agent.options?.name ??
+      (agent.graph as { name?: string }).name;
+    const description = agent.description ?? agent.options?.description;
+
+    if (!name || name === "LangGraph") {
+      throw new Error(
+        "Please specify a name for your agent. For agents created with `createAgent()`, " +
+          "use `createAgent({ ..., name: 'agentName' })`. For graphs, use `graph.compile({ name: 'agentName' })`."
+      );
+    }
+
+    return {
+      name,
+      graph: agent.graph,
+      runner: agent, // Invoke the wrapper (ReactAgent)
+      description,
+    };
+  }
+
+  // Legacy CompiledStateGraph or RemoteGraph
+  const { name } = agent as { name?: string };
+  const description =
+    "description" in agent && typeof agent.description === "string"
+      ? agent.description
+      : undefined;
+
+  if (!name || name === "LangGraph") {
+    throw new Error(
+      "Please specify a name when you create your agent, either via `createReactAgent({ ..., name: agentName })` " +
+        "or via `graph.compile({ name: agentName })`."
+    );
+  }
+
+  return {
+    name,
+    graph: agent,
+    runner: agent, // Invoke the graph directly
+    description,
+  };
+}
+
 const makeCallAgent = (
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   agent: any, // TODO: agent should not be `any`
@@ -122,23 +222,25 @@ export type CreateSupervisorParams<
   StructuredResponseFormat extends Record<string, any> = Record<string, any>
 > = {
   /**
-   * List of agents to manage
+   * List of agents to manage.
+   * Accepts:
+   * - CompiledStateGraph instances (legacy)
+   * - RemoteGraph instances
+   * - ReactAgent wrappers (new v1.0 style)
    */
-  agents: (
-    | CompiledStateGraph<
-        AnnotationRootT["State"],
-        AnnotationRootT["Update"],
-        string,
-        AnnotationRootT["spec"],
-        AnnotationRootT["spec"]
-      >
-    | RemoteGraph
-  )[];
+  agents: AgentLike<AnnotationRootT>[];
 
   /**
-   * Language model to use for the supervisor
+   * Language model to use for the supervisor.
+   * @deprecated Use `model` instead for LangChain v1.0 compatibility
    */
-  llm: LanguageModelLike;
+  llm?: LanguageModelLike;
+
+  /**
+   * Language model to use for the supervisor (alias for `llm`).
+   * Preferred parameter name for LangChain v1.0 compatibility.
+   */
+  model?: LanguageModelLike;
 
   /**
    * Tools to use for the supervisor
@@ -151,8 +253,20 @@ export type CreateSupervisorParams<
    * - `SystemMessage`: this is added to the beginning of the list of messages in state["messages"]
    * - `Function`: This function should take in full graph state and the output is then passed to the language model
    * - `Runnable`: This runnable should take in full graph state and the output is then passed to the language model
+   * @deprecated Use `systemPrompt` instead for LangChain v1.0 compatibility
    */
   prompt?: CreateReactAgentParams["prompt"];
+
+  /**
+   * An optional system prompt for the supervisor (alias for `prompt`).
+   * Preferred parameter name for LangChain v1.0 compatibility.
+   * Can be one of:
+   * - `string`: This is converted to a SystemMessage and added to the beginning of the list of messages in state["messages"]
+   * - `SystemMessage`: this is added to the beginning of the list of messages in state["messages"]
+   * - `Function`: This function should take in full graph state and the output is then passed to the language model
+   * - `Runnable`: This runnable should take in full graph state and the output is then passed to the language model
+   */
+  systemPrompt?: CreateReactAgentParams["prompt"];
 
   /**
    * An optional schema for the final supervisor output.
@@ -268,10 +382,12 @@ const createSupervisor = <
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   StructuredResponseFormat extends Record<string, any> = Record<string, any>
 >({
-  agents,
-  llm,
+  agents: agentsInput,
+  llm: llmInput,
+  model: modelInput,
   tools,
-  prompt,
+  prompt: promptInput,
+  systemPrompt: systemPromptInput,
   responseFormat,
   stateSchema,
   contextSchema,
@@ -292,34 +408,39 @@ const createSupervisor = <
   AnnotationRootT["spec"],
   AnnotationRootT["spec"]
 > => {
+  // Resolve parameter aliases (v1.0 compatibility)
+  const llm = modelInput ?? llmInput;
+  const prompt = systemPromptInput ?? promptInput;
+
+  // Validate that at least one model parameter is provided
+  if (!llm) {
+    throw new Error(
+      "Must provide either `model` or `llm` parameter. " +
+        "For LangChain v1.0 compatibility, prefer using `model`."
+    );
+  }
+
+  // Normalize all agents to a consistent structure
+  const normalizedAgents = agentsInput.map(normalizeAgent);
+
+  // Validate agent names are unique
   const agentNames = new Set<string>();
-
-  for (const agent of agents) {
-    if (!agent.name || agent.name === "LangGraph") {
-      throw new Error(
-        "Please specify a name when you create your agent, either via `createReactAgent({ ..., name: agentName })` " +
-          "or via `graph.compile({ name: agentName })`."
-      );
-    }
-
+  for (const agent of normalizedAgents) {
     if (agentNames.has(agent.name)) {
       throw new Error(
         `Agent with name '${agent.name}' already exists. Agent names must be unique.`
       );
     }
-
     agentNames.add(agent.name);
   }
 
-  const handoffTools = agents.map((agent) => {
-    const agentName = agent.name!;
-    const agentDescription =
-      "description" in agent && typeof agent.description === "string"
-        ? agent.description
-        : undefined;
-
-    return createHandoffTool({ agentName, agentDescription });
-  });
+  // Create handoff tools using normalized agent data
+  const handoffTools = normalizedAgents.map((agent) =>
+    createHandoffTool({
+      agentName: agent.name,
+      agentDescription: agent.description,
+    })
+  );
   const allTools = [...(tools ?? []), ...handoffTools];
 
   let supervisorLLM = llm;
@@ -379,13 +500,21 @@ const createSupervisor = <
     })
     .addEdge(START, supervisorAgent.name!);
 
-  for (const agent of agents) {
+  // Add agent nodes using normalized agent data
+  for (const agent of normalizedAgents) {
     builder = builder.addNode(
-      agent.name!,
-      makeCallAgent(agent, outputMode, addHandoffBackMessages, supervisorName),
-      { subgraphs: isRemoteGraph(agent) ? undefined : [agent] }
+      agent.name,
+      // Use the runner (wrapper or graph) for invocation
+      makeCallAgent(
+        agent.runner,
+        outputMode,
+        addHandoffBackMessages,
+        supervisorName
+      ),
+      // Use the underlying graph for LangGraph Studio visibility
+      { subgraphs: isRemoteGraph(agent.graph) ? undefined : [agent.graph] }
     );
-    builder = builder.addEdge(agent.name!, supervisorAgent.name!);
+    builder = builder.addEdge(agent.name, supervisorAgent.name!);
   }
 
   return builder;
