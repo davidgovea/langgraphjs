@@ -103,9 +103,6 @@ type AgentLike<AnnotationRootT extends AnnotationRoot<any> = any> =
       description?: string;
     };
 
-/**
- * Normalized representation of an agent for internal use.
- */
 interface NormalizedAgent {
   name: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -115,15 +112,7 @@ interface NormalizedAgent {
   description?: string;
 }
 
-/**
- * Normalizes an agent input into a consistent structure.
- * Handles both legacy CompiledStateGraph/RemoteGraph and new ReactAgent wrapper formats.
- *
- * @param agent - The agent input to normalize
- * @returns Normalized agent with name, graph, runner, and optional description
- * @throws Error if the agent lacks a valid name
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// Normalize legacy graphs and ReactAgent wrappers into a consistent internal shape.
 function normalizeAgent(agent: AgentLike<any>): NormalizedAgent {
   // Check if this is a ReactAgent wrapper (has a 'graph' property)
   if ("graph" in agent && agent.graph != null) {
@@ -173,7 +162,7 @@ function normalizeAgent(agent: AgentLike<any>): NormalizedAgent {
 
 const makeCallAgent = (
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  agent: any, // TODO: agent should not be `any`
+  agent: AgentLike,
   outputMode: OutputMode,
   addHandoffBackMessages: boolean,
   supervisorName: string
@@ -520,4 +509,4 @@ const createSupervisor = <
   return builder;
 };
 
-export { createSupervisor, type OutputMode };
+export { createSupervisor, normalizeAgent, type OutputMode };
