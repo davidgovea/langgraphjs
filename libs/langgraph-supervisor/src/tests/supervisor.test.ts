@@ -1,13 +1,115 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { z } from "zod";
 import { LanguageModelLike } from "@langchain/core/language_models/base";
 import { tool } from "@langchain/core/tools";
 import { HumanMessage, AIMessage } from "@langchain/core/messages";
 import { MessagesAnnotation } from "@langchain/langgraph";
 import { createReactAgent, ToolNode } from "@langchain/langgraph/prebuilt";
-import { createSupervisor } from "../supervisor.js";
+import { createAgent } from "langchain";
+import { createSupervisor, normalizeAgent } from "../supervisor.js";
 import { FakeToolCallingChatModel } from "./utils.js";
 import { withAgentName, AgentNameMode } from "../index.js";
+
+describe("normalizeAgent", () => {
+  it("normalizes a legacy CompiledStateGraph", () => {
+    const graph = {
+      name: "legacy_agent",
+      description: "Legacy agent.",
+      invoke: vi.fn(),
+    } as any;
+
+    const normalized = normalizeAgent(graph as any);
+
+    expect(normalized).toEqual({
+      name: "legacy_agent",
+      graph,
+      runner: graph,
+      description: "Legacy agent.",
+    });
+  });
+
+  it("normalizes a RemoteGraph", () => {
+    const remoteGraph = {
+      name: "remote_agent",
+      description: "Remote agent.",
+      invoke: vi.fn(),
+      lc_id: ["langgraph", "pregel", "RemoteGraph"],
+    } as any;
+
+    const normalized = normalizeAgent(remoteGraph as any);
+
+    expect(normalized).toEqual({
+      name: "remote_agent",
+      graph: remoteGraph,
+      runner: remoteGraph,
+      description: "Remote agent.",
+    });
+  });
+
+  it("normalizes a ReactAgent wrapper using options for name/description", () => {
+    const graph = { name: "graph_agent" } as any;
+    const invoke = vi.fn();
+    const wrapper = {
+      graph,
+      invoke,
+      options: { name: "react_agent", description: "React agent wrapper." },
+    };
+
+    const normalized = normalizeAgent(wrapper as any);
+
+    expect(normalized).toEqual({
+      name: "react_agent",
+      graph,
+      runner: wrapper,
+      description: "React agent wrapper.",
+    });
+  });
+
+  it("prefers explicit name and description over graph or options", () => {
+    const graph = {
+      name: "graph_default",
+      description: "Graph description.",
+    } as any;
+    const wrapper = {
+      graph,
+      invoke: vi.fn(),
+      options: { name: "options_name", description: "Options description." },
+      name: "explicit_name",
+      description: "Explicit description.",
+    };
+
+    const normalized = normalizeAgent(wrapper as any);
+
+    expect(normalized).toEqual({
+      name: "explicit_name",
+      graph,
+      runner: wrapper,
+      description: "Explicit description.",
+    });
+  });
+
+  it("throws when agent name is missing", () => {
+    const wrapper = {
+      graph: { invoke: vi.fn() } as any,
+      invoke: vi.fn(),
+    };
+
+    expect(() => normalizeAgent(wrapper as any)).toThrow(
+      "Please specify a name"
+    );
+  });
+
+  it('throws when agent name is "LangGraph"', () => {
+    const wrapper = {
+      graph: { name: "LangGraph" } as any,
+      invoke: vi.fn(),
+    };
+
+    expect(() => normalizeAgent(wrapper as any)).toThrow(
+      "Please specify a name"
+    );
+  });
+});
 
 describe("Test supervisor basic workflow", () => {
   // Define the test cases
@@ -322,4 +424,295 @@ describe("Test supervisor basic workflow", () => {
       );
     }
   );
+});
+
+describe("createSupervisor parameter aliases", () => {
+  it("accepts only model parameter", () => {
+    const supervisorModel = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const agent = {
+      name: "alias_agent",
+      description: "Agent for alias test.",
+      invoke: vi.fn().mockResolvedValue({ messages: [] }),
+    } as any;
+
+    expect(() =>
+      createSupervisor({
+        agents: [agent],
+        model: supervisorModel as LanguageModelLike,
+        prompt: "Prompt using model alias.",
+      })
+    ).not.toThrow();
+  });
+
+  it("accepts only systemPrompt parameter", () => {
+    const supervisorModel = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const agent = {
+      name: "system_prompt_agent",
+      description: "Agent for systemPrompt alias test.",
+      invoke: vi.fn().mockResolvedValue({ messages: [] }),
+    } as any;
+
+    expect(() =>
+      createSupervisor({
+        agents: [agent],
+        llm: supervisorModel as LanguageModelLike,
+        systemPrompt: "System prompt alias.",
+      })
+    ).not.toThrow();
+  });
+
+  it("throws when neither model nor llm is provided", () => {
+    const agent = {
+      name: "missing_llm_agent",
+      description: "Agent with no supervisor llm.",
+      invoke: vi.fn().mockResolvedValue({ messages: [] }),
+    } as any;
+
+    expect(() =>
+      createSupervisor({
+        agents: [agent],
+        prompt: "This should fail.",
+      })
+    ).toThrow("Must provide either `model` or `llm` parameter");
+  });
+});
+
+describe("createSupervisor edge cases", () => {
+  it("throws when agent names are duplicated", () => {
+    const supervisorModel = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const agentA = {
+      name: "duplicate_agent",
+      invoke: vi.fn().mockResolvedValue({ messages: [] }),
+    } as any;
+    const agentB = {
+      name: "duplicate_agent",
+      invoke: vi.fn().mockResolvedValue({ messages: [] }),
+    } as any;
+
+    expect(() =>
+      createSupervisor({
+        agents: [agentA, agentB],
+        llm: supervisorModel as LanguageModelLike,
+        prompt: "Check duplicate names.",
+      })
+    ).toThrow("Agent with name 'duplicate_agent' already exists");
+  });
+
+  it("creates handoff tools with agent descriptions", () => {
+    const supervisorModel = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const agentModelOne = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const agentModelTwo = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const noopTool = tool(async () => "ok", {
+      name: "noop",
+      description: "No-op.",
+      schema: z.object({}),
+    });
+
+    const agentOne = createReactAgent({
+      llm: agentModelOne,
+      tools: [noopTool],
+      name: "agent_one",
+      description: "First agent description.",
+      prompt: "Agent one prompt.",
+    });
+
+    const agentTwo = createReactAgent({
+      llm: agentModelTwo,
+      tools: [noopTool],
+      name: "agent_two",
+      description: "Second agent description.",
+      prompt: "Agent two prompt.",
+    });
+
+    const workflow = createSupervisor({
+      agents: [agentOne, agentTwo],
+      llm: supervisorModel,
+      prompt: "Supervisor prompt.",
+    });
+
+    const toolNode = (
+      workflow.nodes.supervisor.runnable as ReturnType<typeof createReactAgent>
+    ).nodes.tools.bound as ToolNode;
+
+    expect(toolNode.tools).toMatchObject([
+      { name: "transfer_to_agent_one", description: "First agent description." },
+      { name: "transfer_to_agent_two", description: "Second agent description." },
+    ]);
+  });
+});
+
+describe("createAgent integration", () => {
+  it("compiles and creates handoff tools for createAgent agents", () => {
+    const supervisorModel = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const agentModelOne = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const agentModelTwo = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+
+    const noopTool = tool(async () => "ok", {
+      name: "noop",
+      description: "No-op tool.",
+      schema: z.object({}),
+    });
+
+    const agentOne = createAgent({
+      model: agentModelOne,
+      tools: [noopTool],
+      name: "agent_one",
+      description: "Agent one description.",
+      prompt: "Agent one prompt.",
+    });
+
+    const agentTwo = createAgent({
+      model: agentModelTwo,
+      tools: [noopTool],
+      name: "agent_two",
+      description: "Agent two description.",
+      prompt: "Agent two prompt.",
+    });
+
+    const workflow = createSupervisor({
+      agents: [agentOne, agentTwo],
+      model: supervisorModel as LanguageModelLike,
+      prompt: "Supervisor prompt.",
+    });
+
+    const toolNode = (
+      workflow.nodes.supervisor.runnable as ReturnType<typeof createReactAgent>
+    ).nodes.tools.bound as ToolNode;
+
+    expect(toolNode.tools).toMatchObject([
+      { name: "transfer_to_agent_one", description: "Agent one description." },
+      { name: "transfer_to_agent_two", description: "Agent two description." },
+    ]);
+
+    const app = workflow.compile();
+    expect(app).toBeDefined();
+  });
+
+  it("propagates createAgent name and description into handoff tool", () => {
+    const supervisorModel = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const agentModel = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+
+    const noopTool = tool(async () => "ok", {
+      name: "noop",
+      description: "No-op tool.",
+      schema: z.object({}),
+    });
+
+    const agent = createAgent({
+      model: agentModel,
+      tools: [noopTool],
+      name: "agent_with_description",
+      description: "Detailed agent description.",
+      prompt: "Agent prompt.",
+    });
+
+    const normalized = normalizeAgent(agent);
+    expect(normalized).toMatchObject({
+      name: "agent_with_description",
+      graph: agent.graph,
+      runner: agent,
+      description: "Detailed agent description.",
+    });
+
+    const workflow = createSupervisor({
+      agents: [agent],
+      model: supervisorModel as LanguageModelLike,
+      prompt: "Supervisor prompt.",
+    });
+
+    const toolNode = (
+      workflow.nodes.supervisor.runnable as ReturnType<typeof createReactAgent>
+    ).nodes.tools.bound as ToolNode;
+
+    expect(toolNode.tools).toMatchObject([
+      {
+        name: "transfer_to_agent_with_description",
+        description: "Detailed agent description.",
+      },
+    ]);
+  });
+
+  it("handles mixed createAgent, createReactAgent, and legacy agents", () => {
+    const supervisorModel = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const v1Model = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+    const reactModel = new FakeToolCallingChatModel({
+      responses: [new AIMessage({ content: "" })],
+    });
+
+    const noopTool = tool(async () => "ok", {
+      name: "noop",
+      description: "No-op tool.",
+      schema: z.object({}),
+    });
+
+    const v1Agent = createAgent({
+      model: v1Model,
+      tools: [noopTool],
+      name: "v1_agent",
+      description: "v1 agent description.",
+      prompt: "v1 agent prompt.",
+    });
+
+    const reactAgent = createReactAgent({
+      llm: reactModel,
+      tools: [noopTool],
+      name: "react_agent",
+      description: "React agent description.",
+      prompt: "React agent prompt.",
+    });
+
+    const legacyGraph = {
+      name: "legacy_graph",
+      description: "Legacy graph description.",
+      invoke: vi.fn().mockResolvedValue({ messages: [] }),
+    };
+
+    const workflow = createSupervisor({
+      agents: [v1Agent, reactAgent, legacyGraph as any],
+      model: supervisorModel as LanguageModelLike,
+      prompt: "Supervisor prompt.",
+    });
+
+    const toolNode = (
+      workflow.nodes.supervisor.runnable as ReturnType<typeof createReactAgent>
+    ).nodes.tools.bound as ToolNode;
+
+    expect(toolNode.tools).toMatchObject([
+      { name: "transfer_to_v1_agent", description: "v1 agent description." },
+      { name: "transfer_to_react_agent", description: "React agent description." },
+      {
+        name: "transfer_to_legacy_graph",
+        description: "Legacy graph description.",
+      },
+    ]);
+
+    const app = workflow.compile();
+    expect(app).toBeDefined();
+  });
 });
