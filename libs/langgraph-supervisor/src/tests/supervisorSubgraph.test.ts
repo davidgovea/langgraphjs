@@ -6,7 +6,7 @@ import {
   START,
   StateGraph,
 } from "@langchain/langgraph";
-import { createReactAgent } from "@langchain/langgraph/prebuilt";
+import { createAgent } from "langchain";
 
 import { describe, expect, it } from "vitest";
 import {
@@ -67,18 +67,18 @@ describe("Supervisor", () => {
         }
       );
 
-      const mathAgent = createReactAgent({
-        llm: model,
+      const mathAgent = createAgent({
+        model,
         tools: [add, multiply],
         name: "math_expert",
-        prompt: "You are a math expert. Always use one tool at a time.",
+        systemPrompt: "You are a math expert. Always use one tool at a time.",
       });
 
-      const researchAgent = createReactAgent({
-        llm: model,
+      const researchAgent = createAgent({
+        model,
         tools: [webSearch],
         name: "research_expert",
-        prompt:
+        systemPrompt:
           "You are a world class researcher with access to web search. Do not do any math.",
       });
 
@@ -86,7 +86,7 @@ describe("Supervisor", () => {
       const workflow = createSupervisor({
         agents: [researchAgent, mathAgent],
         llm: model,
-        prompt:
+        systemPrompt:
           "You are a team supervisor managing a research expert and a math expert. " +
           "For current events, use research_agent. " +
           "For math problems, use math_agent.",
@@ -209,33 +209,33 @@ describe("Supervisor", () => {
       }
     );
 
-    const mathAgent = createReactAgent({
-      llm: model,
+    const mathAgent = createAgent({
+      model,
       tools: [add, multiply],
       name: "math_expert",
-      prompt: "You are a math expert. Always use one tool at a time.",
+      systemPrompt: "You are a math expert. Always use one tool at a time.",
     });
 
-    const researchAgent = createReactAgent({
-      llm: model,
+    const researchAgent = createAgent({
+      model,
       tools: [webSearch],
       name: "research_expert",
-      prompt:
+      systemPrompt:
         "You are a world class researcher with access to web search. Do not do any math.",
     });
 
-    const writingAgent = createReactAgent({
-      llm: model,
+    const writingAgent = createAgent({
+      model,
       tools: [writingTool],
       name: "writing_expert",
-      prompt: "You are an expert writer. Focus on creating engaging content.",
+      systemPrompt: "You are an expert writer. Focus on creating engaging content.",
     });
 
-    const publishingAgent = createReactAgent({
-      llm: model,
+    const publishingAgent = createAgent({
+      model,
       tools: [publishingTool],
       name: "publishing_expert",
-      prompt:
+      systemPrompt:
         "You are a publishing expert. Handle the publication process professionally.",
     });
 
@@ -243,14 +243,14 @@ describe("Supervisor", () => {
     const researchTeam = createSupervisor({
       agents: [researchAgent, mathAgent],
       llm: model,
-      prompt:
+      systemPrompt:
         "You are a research team supervisor. Coordinate research and math tasks effectively.",
     }).compile({ name: "research_team" });
 
     const writingTeam = createSupervisor({
       agents: [writingAgent, publishingAgent],
       llm: model,
-      prompt:
+      systemPrompt:
         "You are a writing team supervisor. Coordinate content creation and publication.",
     }).compile({ name: "writing_team" });
 
@@ -258,7 +258,7 @@ describe("Supervisor", () => {
     const topLevelSupervisor = createSupervisor({
       agents: [researchTeam, writingTeam],
       llm: model,
-      prompt:
+      systemPrompt:
         "You are an executive supervisor coordinating research and writing teams. Delegate tasks appropriately.",
     }).compile({ name: "top_level_supervisor" });
 

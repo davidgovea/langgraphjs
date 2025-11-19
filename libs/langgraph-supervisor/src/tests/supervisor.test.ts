@@ -4,7 +4,8 @@ import { LanguageModelLike } from "@langchain/core/language_models/base";
 import { tool } from "@langchain/core/tools";
 import { HumanMessage, AIMessage } from "@langchain/core/messages";
 import { MessagesAnnotation } from "@langchain/langgraph";
-import { createReactAgent, ToolNode } from "@langchain/langgraph/prebuilt";
+import { ToolNode } from "@langchain/langgraph/prebuilt";
+import { createAgent } from "langchain";
 import { createSupervisor } from "../supervisor.js";
 import { FakeToolCallingChatModel } from "./utils.js";
 import { withAgentName, AgentNameMode } from "../index.js";
@@ -194,20 +195,20 @@ describe("Test supervisor basic workflow", () => {
         );
       }
 
-      const mathAgent = createReactAgent({
-        llm: mathLLM,
+      const mathAgent = createAgent({
+        model: mathLLM,
         tools: [add],
         name: "math_expert",
         description: "Math expert.",
-        prompt: "You are a math expert. Always use one tool at a time.",
+        systemPrompt: "You are a math expert. Always use one tool at a time.",
       });
 
-      const researchAgent = createReactAgent({
-        llm: researchLLM,
+      const researchAgent = createAgent({
+        model: researchLLM,
         tools: [webSearch],
         name: "research_expert",
         description: "World class researcher with access to web search.",
-        prompt:
+        systemPrompt:
           "You are a world class researcher with access to web search. Do not do any math.",
       });
 
@@ -215,14 +216,14 @@ describe("Test supervisor basic workflow", () => {
       const workflow = createSupervisor({
         agents: [mathAgent, researchAgent],
         llm: supervisorModel,
-        prompt:
+        systemPrompt:
           "You are a team supervisor managing a research expert and a math expert.",
         includeAgentName,
       });
 
       const toolNode = (
         workflow.nodes.supervisor.runnable as ReturnType<
-          typeof createReactAgent
+          typeof createAgent
         >
       ).nodes.tools.bound as ToolNode;
 
@@ -273,7 +274,7 @@ describe("Test supervisor basic workflow", () => {
       const workflowFullHistory = createSupervisor({
         agents: [mathAgent, researchAgent],
         llm: supervisorModel,
-        prompt:
+        systemPrompt:
           "You are a team supervisor managing a research expert and a math expert.",
         outputMode: "full_history",
         includeAgentName,

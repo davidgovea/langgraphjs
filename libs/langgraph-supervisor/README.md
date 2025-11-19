@@ -31,7 +31,7 @@ export OPENAI_API_KEY=<your_api_key>
 ```ts
 import { ChatOpenAI } from "@langchain/openai";
 import { createSupervisor } from "@langchain/langgraph-supervisor";
-import { createReactAgent } from "@langchain/langgraph/prebuilt";
+import { createAgent } from "langchain";
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 
@@ -82,25 +82,25 @@ const webSearch = tool(
   }
 );
 
-const mathAgent = createReactAgent({
-  llm: model,
+const mathAgent = createAgent({
+  model,
   tools: [add, multiply],
   name: "math_expert",
-  prompt: "You are a math expert. Always use one tool at a time."
+  systemPrompt: "You are a math expert. Always use one tool at a time."
 });
 
-const researchAgent = createReactAgent({
-  llm: model,
+const researchAgent = createAgent({
+  model,
   tools: [webSearch],
   name: "research_expert",
-  prompt: "You are a world class researcher with access to web search. Do not do any math."
+  systemPrompt: "You are a world class researcher with access to web search. Do not do any math."
 });
 
 // Create supervisor workflow
 const workflow = createSupervisor({
   agents: [researchAgent, mathAgent],
   llm: model,
-  prompt: 
+  systemPrompt:
     "You are a team supervisor managing a research expert and a math expert. " +
     "For current events, use research_agent. " +
     "For math problems, use math_agent."
@@ -182,7 +182,7 @@ const mathAgent = ...
 const workflow = createSupervisor({
   agents: [researchAgent, mathAgent],
   llm: model,
-  prompt: "You are a team supervisor managing a research expert and a math expert.",
+  systemPrompt: "You are a team supervisor managing a research expert and a math expert.",
 })
 
 // Compile with checkpointer/store

@@ -13,12 +13,15 @@ import {
   MessagesAnnotation,
 } from "@langchain/langgraph";
 import {
-  createReactAgent,
-  createReactAgentAnnotation,
-  CreateReactAgentParams,
   withAgentName,
   AgentNameMode,
 } from "@langchain/langgraph/prebuilt";
+import {
+  createAgent,
+  type CreateAgentParams,
+  MessagesStateDefinition,
+  type ReactAgent,
+} from "langchain";
 import {
   BaseChatModel,
   BindToolsInput,
@@ -71,12 +74,40 @@ function isRemoteGraph(agent: unknown): agent is RemoteGraph {
   return agent.lc_id.join(".") === "langgraph.pregel.RemoteGraph";
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Agent = CompiledStateGraph<any, any, any, any, any> | RemoteGraph | ReactAgent<any, any, any, any>;
+
+function getAgentName(agent: Agent): string | undefined {
+  if ("name" in agent && agent.name) {
+    return agent.name;
+  }
+  if ("graph" in agent && agent.graph && "name" in agent.graph) {
+    return agent.graph.name;
+  }
+  return undefined;
+}
+
+function getAgentDescription(agent: Agent): string | undefined {
+  // Try to get description from the agent or its graph
+  if ("description" in agent && typeof agent.description === "string") {
+    return agent.description;
+  }
+  if ("graph" in agent && agent.graph && "description" in agent.graph && typeof agent.graph.description === "string") {
+    return agent.graph.description;
+  }
+  if ("config" in agent && agent.config && typeof agent.config === "object" && agent.config !== null && "description" in agent.config && typeof agent.config.description === "string") {
+    return agent.config.description;
+  }
+  return undefined;
+}
+
 const makeCallAgent = (
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   agent: any, // TODO: agent should not be `any`
   outputMode: OutputMode,
   addHandoffBackMessages: boolean,
-  supervisorName: string
+  supervisorName: string,
+  agentName: string
 ) => {
   if (!["full_history", "last_message"].includes(outputMode)) {
     throw new Error(
@@ -108,7 +139,7 @@ const makeCallAgent = (
     }
 
     if (addHandoffBackMessages) {
-      messages.push(...createHandoffBackMessages(agent.name, supervisorName));
+      messages.push(...createHandoffBackMessages(agentName, supervisorName));
     }
     return { ...output, messages };
   };
@@ -124,16 +155,7 @@ export type CreateSupervisorParams<
   /**
    * List of agents to manage
    */
-  agents: (
-    | CompiledStateGraph<
-        AnnotationRootT["State"],
-        AnnotationRootT["Update"],
-        string,
-        AnnotationRootT["spec"],
-        AnnotationRootT["spec"]
-      >
-    | RemoteGraph
-  )[];
+  agents: Agent[];
 
   /**
    * Language model to use for the supervisor
@@ -146,13 +168,13 @@ export type CreateSupervisorParams<
   tools?: (StructuredToolInterface | RunnableToolLike | DynamicTool)[];
 
   /**
-   * An optional prompt for the supervisor. Can be one of:
+   * An optional system prompt for the supervisor. Can be one of:
    * - `string`: This is converted to a SystemMessage and added to the beginning of the list of messages in state["messages"]
    * - `SystemMessage`: this is added to the beginning of the list of messages in state["messages"]
    * - `Function`: This function should take in full graph state and the output is then passed to the language model
    * - `Runnable`: This runnable should take in full graph state and the output is then passed to the language model
    */
-  prompt?: CreateReactAgentParams["prompt"];
+  systemPrompt?: CreateAgentParams["systemPrompt"];
 
   /**
    * An optional schema for the final supervisor output.
@@ -239,21 +261,25 @@ export type CreateSupervisorParams<
    * ```javascript
    * { messages: [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...newMessages], ... }
    * ```
+   *
+   * **Note**: This will be converted to middleware for the new createAgent API.
    */
-  preModelHook?: CreateReactAgentParams<
-    AnnotationRootT,
-    StructuredResponseFormat
-  >["preModelHook"];
+  preModelHook?: (
+    state: AnnotationRootT["State"],
+    config?: RunnableConfig
+  ) => AnnotationRootT["Update"] | Promise<AnnotationRootT["Update"]>;
 
   /**
    * An optional node to add after the LLM node in the supervisor agent (i.e., the node that calls the LLM).
    * Useful for implementing human-in-the-loop, guardrails, validation, or other post-processing.
    * Post-model hook must be a callable or a runnable that takes in current graph state and returns a state update.
+   *
+   * **Note**: This will be converted to middleware for the new createAgent API.
    */
-  postModelHook?: CreateReactAgentParams<
-    AnnotationRootT,
-    StructuredResponseFormat
-  >["postModelHook"];
+  postModelHook?: (
+    state: AnnotationRootT["State"],
+    config?: RunnableConfig
+  ) => AnnotationRootT["Update"] | Promise<AnnotationRootT["Update"]>;
 };
 
 /**
@@ -271,7 +297,7 @@ const createSupervisor = <
   agents,
   llm,
   tools,
-  prompt,
+  systemPrompt,
   responseFormat,
   stateSchema,
   contextSchema,
@@ -292,33 +318,31 @@ const createSupervisor = <
   AnnotationRootT["spec"],
   AnnotationRootT["spec"]
 > => {
-  const agentNames = new Set<string>();
-
-  for (const agent of agents) {
-    if (!agent.name || agent.name === "LangGraph") {
+  const agentsWithInfo = agents.map((agent) => {
+    const name = getAgentName(agent);
+    if (!name || name === "LangGraph") {
       throw new Error(
-        "Please specify a name when you create your agent, either via `createReactAgent({ ..., name: agentName })` " +
+        "Please specify a name when you create your agent, either via `createAgent({ ..., name: agentName })` " +
           "or via `graph.compile({ name: agentName })`."
       );
     }
+    const description = getAgentDescription(agent);
+    return { agent, name, description };
+  });
 
-    if (agentNames.has(agent.name)) {
+  const agentNames = new Set<string>();
+  for (const { name } of agentsWithInfo) {
+    if (agentNames.has(name)) {
       throw new Error(
-        `Agent with name '${agent.name}' already exists. Agent names must be unique.`
+        `Agent with name '${name}' already exists. Agent names must be unique.`
       );
     }
 
-    agentNames.add(agent.name);
+    agentNames.add(name);
   }
 
-  const handoffTools = agents.map((agent) => {
-    const agentName = agent.name!;
-    const agentDescription =
-      "description" in agent && typeof agent.description === "string"
-        ? agent.description
-        : undefined;
-
-    return createHandoffTool({ agentName, agentDescription });
+  const handoffTools = agentsWithInfo.map(({ name, description }) => {
+    return createHandoffTool({ agentName: name, agentDescription: description });
   });
   const allTools = [...(tools ?? []), ...handoffTools];
 
@@ -361,31 +385,61 @@ const createSupervisor = <
     supervisorLLM = withAgentName(supervisorLLM, includeAgentName);
   }
 
-  const schema = stateSchema ?? createReactAgentAnnotation();
-  const supervisorAgent = createReactAgent({
+  const schema = stateSchema ?? MessagesAnnotation;
+
+  // Convert hooks to middleware
+  const middleware: CreateAgentParams["middleware"] = [];
+  if (preModelHook) {
+    middleware.push({
+      name: "PreModelHook",
+      beforeModel: preModelHook as any,
+    });
+  }
+  if (postModelHook) {
+    middleware.push({
+      name: "PostModelHook",
+      afterModel: postModelHook as any,
+    });
+  }
+
+  const supervisorAgent = createAgent({
     name: supervisorName,
-    llm: supervisorLLM,
+    model: supervisorLLM,
     tools: allTools,
-    prompt,
+    systemPrompt,
     responseFormat,
-    stateSchema: schema as AnnotationRootT,
-    preModelHook,
-    postModelHook,
+    state: schema as AnnotationRootT,
+    middleware: middleware.length > 0 ? middleware : undefined,
   });
 
   let builder = new StateGraph(schema, contextSchema)
-    .addNode(supervisorAgent.name!, supervisorAgent, {
+    .addNode(supervisorName, supervisorAgent, {
       ends: [...agentNames],
     })
-    .addEdge(START, supervisorAgent.name!);
+    .addEdge(START, supervisorName);
 
-  for (const agent of agents) {
+  for (const { agent, name } of agentsWithInfo) {
+    let subgraphs: CompiledStateGraph<any, any, any, any, any>[] | undefined;
+    if (isRemoteGraph(agent)) {
+      subgraphs = undefined;
+    } else if ("graph" in agent) {
+      subgraphs = [agent.graph];
+    } else {
+      subgraphs = [agent as CompiledStateGraph<any, any, any, any, any>];
+    }
+
     builder = builder.addNode(
-      agent.name!,
-      makeCallAgent(agent, outputMode, addHandoffBackMessages, supervisorName),
-      { subgraphs: isRemoteGraph(agent) ? undefined : [agent] }
+      name,
+      makeCallAgent(
+        agent,
+        outputMode,
+        addHandoffBackMessages,
+        supervisorName,
+        name
+      ),
+      { subgraphs }
     );
-    builder = builder.addEdge(agent.name!, supervisorAgent.name!);
+    builder = builder.addEdge(name, supervisorName);
   }
 
   return builder;

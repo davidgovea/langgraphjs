@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { HumanMessage, AIMessage } from "@langchain/core/messages";
 import { v5 as uuidv5 } from "uuid";
 import { RemoteGraph } from "@langchain/langgraph/remote";
-import { createReactAgent, ToolNode } from "@langchain/langgraph/prebuilt";
+import { ToolNode } from "@langchain/langgraph/prebuilt";
+import { createAgent } from "langchain";
 import { createSupervisor } from "../supervisor.js";
 import { FakeToolCallingChatModel } from "./utils.js";
 
@@ -54,12 +55,12 @@ describe("Supervisor with RemoteGraph agents", () => {
     const workflow = createSupervisor({
       agents: [remote],
       llm: supervisorModel,
-      prompt: "You are a supervisor managing a remote expert.",
+      systemPrompt: "You are a supervisor managing a remote expert.",
     });
 
     // Assert handoff tool includes remote description
     const toolNode = (
-      workflow.nodes.supervisor.runnable as ReturnType<typeof createReactAgent>
+      workflow.nodes.supervisor.runnable as ReturnType<typeof createAgent>
     ).nodes.tools.bound as ToolNode;
 
     expect(toolNode.tools).toEqual(
